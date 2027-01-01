@@ -5,43 +5,49 @@ on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-24.04
-    
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
-      
+
       - name: Setup Java
         uses: actions/setup-java@v5
         with:
-          java-version: '21' # Для Minecraft 26.3 обычно достаточно Java 21, но если нужен 25 - верни обратно
+          java-version: '25'
           distribution: 'microsoft'
-      
-      - name: Build Project
-        working-directory: NooversVisuals
+
+      # Автоматически находим папку проекта (где лежит gradlew),
+      # чтобы не зависеть от имени подпапки
+      - name: Detect project root
         run: |
+          echo "=== Содержимое корня репозитория ==="
+          ls -la
+          GRADLEW=$(find . -maxdepth 2 -name gradlew -type f | head -n1)
+          if [ -z "$GRADLEW" ]; then
+            echo "❌ gradlew не найден! Загрузи исходники мода в репозиторий."
+            exit 1
+          fi
+          PROJ_DIR=$(dirname "$GRADLEW")
+          echo "PROJ_DIR=$PROJ_DIR" >> "$GITHUB_ENV"
+          echo "✅ Папка проекта: $PROJ_DIR"
+
+      - name: Build Project
+        run: |
+          cd "$PROJ_DIR"
           chmod +x ./gradlew
           ./gradlew build
-      
+
       - name: Download extra mods from Modrinth
         run: |
-          mkdir -p NooversVisuals/build/libs
-          
+          mkdir -p "$PROJ_DIR/build/libs"
           cat > "$RUNNER_TEMP/mods.py" <<'PY'
           import json, os, sys, urllib.parse, urllib.request
-          
+
           OUT = sys.argv[1]
-          WANTED = [
-              "fabric-api", "sodium", "lithium", "ferrite-core", 
-              "immediatelyfast", "entityculling", "appleskin", 
-              "jade", "mouse-tweaks", "jei", "shulkerboxtooltip", 
-              "xaeros-minimap"
-          ]
-          
-          QUERY = urllib.parse.urlencode({
-              "game_versions": '["1.21.3"]', # Уточни версию игры (26.3 это скорее всего 1.21.3)
-              "loaders": '["fabric"]'
-          })
-          
+          WANTED = ["fabric-api", "sodium", "lithium", "ferrite-core", "immediatelyfast", "entityculling",
+                    "appleskin", "jade", "mouse-tweaks", "jei", "shulkerboxtooltip", "xaeros-minimap"]
+
+          QUERY = urllib.parse.urlencode({"game_versions": '["26.3"]', "loaders": '["fabric"]'})
           done = set()
 
           def get(url):
@@ -52,43 +58,33 @@ jobs:
               try:
                   versions = json.loads(get(f"https://api.modrinth.com/v2/project/{project}/version?{QUERY}"))
                   if not versions:
-                      print("SKIP (no version found):", project)
+                      print("SKIP (no 26.3 version):", project)
                       return
-                  
                   version = versions[0]
                   if version["project_id"] in done:
                       return
-                      
                   done.add(version["project_id"])
-                  
                   file = next((f for f in version["files"] if f["primary"]), version["files"][0])
                   name = os.path.basename(file["filename"])
-                  
                   if not name.endswith(".jar"):
                       return
-                      
-                  filepath = os.path.join(OUT, name)
-                  with open(filepath, "wb") as target:
+                  with open(os.path.join(OUT, name), "wb") as target:
                       target.write(get(file["url"]))
-                      
                   print("OK:", name)
-                  
                   for dep in version.get("dependencies", []):
                       if dep["dependency_type"] == "required" and dep["project_id"]:
                           add(dep["project_id"])
-                          
               except Exception as error:
-                  print("SKIP:", project, str(error))
+                  print("SKIP:", project, error)
 
           for project in WANTED:
               add(project)
           PY
-          
-          python3 "$RUNNER_TEMP/mods.py" NooversVisuals/build/libs
-      
+          python3 "$RUNNER_TEMP/mods.py" "$PROJ_DIR/build/libs"
+
       - name: Upload Artifacts
         uses: actions/upload-artifact@v7
         with:
           name: NooversVisuals-mods
-          path: NooversVisuals/build/libs/*.jar
+          path: ${{ env.PROJ_DIR }}/build/libs/*.jar
           retention-days: 5
